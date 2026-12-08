@@ -1,56 +1,52 @@
-import unittest
-from unittest.mock import patch
-
-import httpx
-
-from src.app import app
+import pytest
 
 
-class UnregisterTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        self.activities = {
-            "Chess Club": {
-                "max_participants": 4,
-                "participants": ["student+chess@example.com", "other@example.com"],
-            }
-        }
-        self.activities_patch = patch("src.app.activities", self.activities)
-        self.activities_patch.start()
-        self.addCleanup(self.activities_patch.stop)
-        self.client = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
-        )
-        self.addAsyncCleanup(self.client.aclose)
+def test_unregister_removes_only_selected_student(client):
+    email = "student+chess@example.com"
 
-    async def test_unregister_removes_only_selected_student(self):
-        response = await self.client.delete(
+    response = client.delete("/activities/Chess%20Club/signup", params={"email": email})
+    activity_response = client.get("/activities")
+
+    assert response.status_code == 200
+    assert response.json() == {"message": f"Unregistered {email} from Chess Club"}
+    assert activity_response.json()["Chess Club"]["participants"] == ["other@example.com"]
+
+
+@pytest.mark.parametrize(
+    ("path", "email", "detail"),
+    [
+        ("/activities/Unknown/signup", "other@example.com", "Activity not found"),
+        (
             "/activities/Chess%20Club/signup",
-            params={"email": "student+chess@example.com"},
-        )
-        self.assertEqual(response.status_code, 200)
-        activities = (await self.client.get("/activities")).json()
-        self.assertEqual(activities["Chess Club"]["participants"], ["other@example.com"])
+            "missing@example.com",
+            "Student is not signed up for this activity",
+        ),
+    ],
+)
+def test_unregister_rejects_missing_activity_or_student(client, activities, path, email, detail):
+    response = client.delete(path, params={"email": email})
 
-    async def test_unregister_missing_activity_or_student(self):
-        for path, email in (
-            ("/activities/Unknown/signup", "other@example.com"),
-            ("/activities/Chess%20Club/signup", "missing@example.com"),
-        ):
-            with self.subTest(path=path):
-                response = await self.client.delete(path, params={"email": email})
-                self.assertEqual(response.status_code, 404)
-        self.assertEqual(len(self.activities["Chess Club"]["participants"]), 2)
-
-    async def test_unregister_removes_legacy_duplicate_signups(self):
-        self.activities["Chess Club"]["participants"].append("other@example.com")
-        response = await self.client.delete(
-            "/activities/Chess%20Club/signup", params={"email": "other@example.com"}
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            self.activities["Chess Club"]["participants"], ["student+chess@example.com"]
-        )
+    assert response.status_code == 404
+    assert response.json()["detail"] == detail
+    assert activities["Chess Club"]["participants"] == [
+        "student+chess@example.com",
+        "other@example.com",
+    ]
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_unregister_removes_legacy_duplicate_signups(client, activities):
+    activities["Chess Club"]["participants"].append("other@example.com")
+
+    response = client.delete(
+        "/activities/Chess%20Club/signup", params={"email": "other@example.com"}
+    )
+
+    assert response.status_code == 200
+    assert activities["Chess Club"]["participants"] == ["student+chess@example.com"]
+
+
+def test_unregister_requires_email(client, activities):
+    response = client.delete("/activities/Chess%20Club/signup")
+
+    assert response.status_code == 422
+    assert len(activities["Chess Club"]["participants"]) == 2
